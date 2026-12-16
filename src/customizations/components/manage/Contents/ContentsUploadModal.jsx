@@ -1,35 +1,35 @@
-/**
- * Contents upload modal.
- * @module components/manage/Contents/ContentsUploadModal
- */
-
-import React, { Component } from 'react';
+import { useState, useEffect } from 'react';
 import PropTypes from 'prop-types';
-import { connect } from 'react-redux';
-import { compose } from 'redux';
+import { shallowEqual, useDispatch, useSelector } from 'react-redux';
 import {
   Button,
   Dimmer,
   Header,
   Icon,
-  Image,
   Loader,
   Modal,
   Table,
   Segment,
+  Input,
+  Progress,
 } from 'semantic-ui-react';
 import loadable from '@loadable/component';
-import { concat, filter, map } from 'lodash';
+import concat from 'lodash/concat';
+import filter from 'lodash/filter';
+import map from 'lodash/map';
 import filesize from 'filesize';
 import { readAsDataURL } from 'promise-file-reader';
-import { FormattedMessage, defineMessages, injectIntl } from 'react-intl';
-import { FormattedRelativeDate } from '@plone/volto/components';
-import { createContent } from '@plone/volto/actions';
-import { validateFileUploadSize } from '@plone/volto/helpers';
+import { FormattedMessage, defineMessages, useIntl } from 'react-intl';
+import FormattedRelativeDate from '@plone/volto/components/theme/FormattedDate/FormattedRelativeDate';
+import { createContent } from '@plone/volto/actions/content/content';
+import { validateFileUploadSize } from '@plone/volto/helpers/FormValidation/FormValidation';
+import { usePrevious } from '@plone/volto/helpers/Utils/usePrevious';
+import Image from '@plone/volto/components/theme/Image/Image';
 import describeImage from '../Blocks/Image/webhookDescription';
 
 const Dropzone = loadable(() => import('react-dropzone'));
 const describer = new describeImage();
+
 const messages = defineMessages({
   cancel: {
     id: 'Cancel',
@@ -40,6 +40,14 @@ const messages = defineMessages({
     defaultMessage:
       '{count, plural, one {Upload {count} file} other {Upload {count} files}}',
   },
+  filesUploaded: {
+    id: 'Files uploaded: {uploadedFiles}',
+    defaultMessage: 'Files uploaded: {uploadedFiles}',
+  },
+  totalFilesToUpload: {
+    id: 'Total files to upload: {totalFiles}',
+    defaultMessage: 'Total files to upload: {totalFiles}',
+  },
   uploadingImage: {
     id: 'Uploading image',
     defaultMessage: 'Uploading files or Generating description',
@@ -48,333 +56,325 @@ const messages = defineMessages({
 
 const SUBREQUEST = 'batch-upload';
 
-/**
- * ContentsUploadModal class.
- * @class ContentsUploadModal
- * @extends Component
- */
-class ContentsUploadModal extends Component {
-  /**
-   * Property types.
-   * @property {Object} propTypes Property types.
-   * @static
-   */
-  static propTypes = {
-    createContent: PropTypes.func.isRequired,
-    pathname: PropTypes.string.isRequired,
-    request: PropTypes.shape({
-      loading: PropTypes.bool,
-      loaded: PropTypes.bool,
-    }).isRequired,
-    open: PropTypes.bool.isRequired,
-    onOk: PropTypes.func.isRequired,
-    onCancel: PropTypes.func.isRequired,
-  };
-  state = {
-    uploading: false,
-  };
-  /**
-   * Constructor
-   * @method constructor
-   * @param {Object} props Component properties
-   * @constructs ContentsUploadModal
-   */
-  constructor(props) {
-    super(props);
-    this.onRemoveFile = this.onRemoveFile.bind(this);
-    this.onDrop = this.onDrop.bind(this);
-    this.onCancel = this.onCancel.bind(this);
-    this.onSubmit = this.onSubmit.bind(this);
-    this.state = {
-      files: [],
-    };
-  }
+const ContentsUploadModal = (props) => {
+  const intl = useIntl();
+  const dispatch = useDispatch();
+  const request = useSelector(
+    (state) => state.content.subrequests?.[SUBREQUEST] || {},
+    shallowEqual,
+  );
+  const rootTitle = useSelector((state) => state.navroot?.data?.navroot?.title);
+  const uploadedFiles = useSelector((state) => state.content.uploadedFiles);
 
-  /**
-   * Component will receive props
-   * @method componentWillReceiveProps
-   * @param {Object} nextProps Next properties
-   * @returns {undefined}
-   */
-  UNSAFE_componentWillReceiveProps(nextProps) {
-    if (
-      this.props.request.loading &&
-      nextProps.request.loaded &&
-      this.state.uploading
-    ) {
-      this.setState({
-        uploading: false,
-      });
-      this.props.onOk();
-      this.setState({
-        files: [],
-      });
+  const prevrequestloading = usePrevious(request.loading);
+  const [files, setFiles] = useState([]);
+  const [totalFiles, setTotalFiles] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [generatingDescriptions, setGeneratingDescriptions] = useState(false);
+  const { onOk } = props;
+
+  useEffect(() => {
+    if (prevrequestloading && request.loaded && uploading) {
+      setUploading(false);
+      onOk();
+      setFiles([]);
+      setTotalFiles(0);
     }
-  }
+    if (prevrequestloading && request.error && uploading) {
+      setUploading(false);
+    }
+  }, [prevrequestloading, request.loaded, request.error, uploading, onOk]);
 
-  /**
-   * Remove file handler
-   * @method onRemoveFile
-   * @param {Object} event Event object
-   * @returns {undefined}
-   */
-  onRemoveFile(event) {
-    this.setState({
-      files: filter(
-        this.state.files,
+  const onRemoveFile = (event) => {
+    setFiles(
+      filter(
+        files,
         (file, index) =>
           index !== parseInt(event.target.getAttribute('value'), 10),
       ),
-    });
-  }
-
-  /**
-   * Drop handler
-   * @method onDrop
-   * @param {array} files File objects
-   * @returns {undefined}
-   */
-  onDrop = async (files) => {
-    const validFiles = [];
-    for (let i = 0; i < files.length; i++) {
-      if (validateFileUploadSize(files[i], this.props.intl.formatMessage)) {
-        await readAsDataURL(files[i]).then((data) => {
-          const fields = data.match(/^data:(.*);(.*),(.*)$/);
-          files[i].preview = fields[0];
-        });
-        validFiles.push(files[i]);
-      }
-    }
-    this.setState({
-      files: concat(this.state.files, validFiles),
-    });
+    );
+    setTotalFiles((prev) => Math.max(0, prev - 1));
   };
 
-  /**
-   * Cancel handler
-   * @method onCancel
-   * @returns {undefined}
-   */
-  onCancel() {
-    this.props.onCancel();
-    this.setState({
-      files: [],
+  const onDrop = async (newFiles) => {
+    const validFiles = [];
+    for (let i = 0; i < newFiles.length; i++) {
+      if (validateFileUploadSize(newFiles[i], intl.formatMessage)) {
+        await readAsDataURL(newFiles[i]).then((data) => {
+          const fields = data.match(/^data:(.*);(.*),(.*)$/);
+          newFiles[i].preview = fields[0];
+        });
+        validFiles.push(newFiles[i]);
+      }
+    }
+    setFiles(concat(files, validFiles));
+    setTotalFiles((prev) => prev + validFiles.length);
+  };
+
+  const onCancel = () => {
+    setUploading(false);
+    setGeneratingDescriptions(false);
+    props.onCancel();
+    setFiles([]);
+    setTotalFiles(0);
+  };
+
+  const onChangeFileName = (e, index) => {
+    let copyOfFiles = [...files];
+    let originalFile = files[index];
+    let newFile = new File([originalFile], e.target.value, {
+      type: originalFile.type,
+      lastModified: originalFile.lastModified,
     });
-  }
+    newFile.preview = originalFile.preview;
+    newFile.path = e.target.value;
+    copyOfFiles[index] = newFile;
+    setFiles(copyOfFiles);
+  };
 
-  /**
-   * Submit handler
-   * @method onSubmit
-   * @returns {undefined}
-   */
-  async onSubmit() {
-    this.setState({ uploading: true });
-    // Read all files as Data URLs
-    const files = await Promise.all(
-      this.state.files.map((file) => readAsDataURL(file)),
-    );
-    // Process each file and create the content data
-    const contentData = await Promise.all(
-      this.state.files.map(async (file, index) => {
-        const fields = files[index].match(/^data:(.*);(.*),(.*)$/);
-        const image = fields[1].split('/')[0] === 'image';
+  const onSubmit = async () => {
+    if (uploading || files.length === 0) return;
+    setUploading(true);
+    setGeneratingDescriptions(true);
 
-        let description = null;
-        let title = null;
-        if (image) {
-          ({ description, title } = await describer.processImage(
-            file,
-            this.props.rootTitle,
-          ));
-        }
+    try {
+      const dataUrls = await Promise.all(
+        map(files, (file) => readAsDataURL(file)),
+      );
+      const contentData = await Promise.all(
+        map(files, async (file, index) => {
+          const fields = dataUrls[index].match(/^data:(.*);(.*),(.*)$/);
+          const image = fields[1].split('/')[0] === 'image';
 
-        return {
-          '@type': image ? 'Image' : 'File',
-          title: image ? title : file.name,
-          description: image ? description : null,
-          [image ? 'image' : 'file']: {
-            data: fields[3],
-            encoding: fields[2],
-            'content-type': fields[1],
-            filename: file.name,
-          },
-        };
-      }),
-    );
+          let description = null;
+          let title = null;
+          if (image) {
+            ({ description, title } = await describer.processImage(
+              file,
+              rootTitle,
+            ));
+          }
 
-    // Call createContent with the processed data
-    this.props.createContent(this.props.pathname, contentData, SUBREQUEST);
-  }
+          return {
+            '@type': image ? 'Image' : 'File',
+            title: image ? title || file.name : file.name,
+            ...(image ? { description } : {}),
+            [image ? 'image' : 'file']: {
+              data: fields[3],
+              encoding: fields[2],
+              'content-type': fields[1],
+              filename: file.name,
+            },
+          };
+        }),
+      );
 
-  /**
-   * Render method.
-   * @method render
-   * @returns {string} Markup for the component.
-   */
-  render() {
-    return (
-      this.props.open && (
-        <Modal open={this.props.open}>
-          <Header>
-            <FormattedMessage id="Upload files" defaultMessage="Upload files" />
-          </Header>
-          <Dimmer active={this.props.request.loading}>
-            <Loader>
-              <FormattedMessage
-                id="Uploading files"
-                defaultMessage="Uploading files"
-              />
+      setGeneratingDescriptions(false);
+      dispatch(createContent(props.pathname, contentData, SUBREQUEST));
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('Error preparing upload content:', error);
+      setGeneratingDescriptions(false);
+      setUploading(false);
+    }
+  };
+
+  const {
+    multiple = true,
+    minSize = null,
+    maxSize = null,
+    accept = null,
+    disabled = false,
+  } = props;
+  const dropzoneOptions = {
+    multiple,
+    minSize,
+    maxSize,
+    accept,
+    disabled,
+  };
+
+  return (
+    props.open && (
+      <Modal className="contents-upload-modal" open={props.open}>
+        <Header>
+          <FormattedMessage id="Upload files" defaultMessage="Upload files" />
+        </Header>
+        <Dimmer active={generatingDescriptions || request.loading}>
+          {generatingDescriptions ? (
+            <Loader indeterminate>
+              {intl.formatMessage(messages.uploadingImage)}
             </Loader>
-          </Dimmer>
-          <Modal.Content>
-            <Dropzone
-              onDrop={this.onDrop}
-              className="dropzone"
-              noDragEventsBubbling={true}
-              multiple={true}
-            >
-              {({ getRootProps, getInputProps }) => (
-                <div {...getRootProps({ className: 'dashed' })}>
-                  <Segment>
-                    <Table basic="very">
-                      <Table.Body>
-                        <Table.Row>
-                          <Table.Cell>
+          ) : (
+            <div className="progress-container">
+              <Progress
+                className="progress-bar"
+                value={uploadedFiles}
+                total={totalFiles}
+              >
+                {intl.formatMessage(messages.filesUploaded, {
+                  uploadedFiles,
+                })}
+                <br />
+                {intl.formatMessage(messages.totalFilesToUpload, {
+                  totalFiles,
+                })}
+              </Progress>
+            </div>
+          )}
+        </Dimmer>
+        <Modal.Content>
+          <Dropzone
+            onDrop={onDrop}
+            className="dropzone"
+            noDragEventsBubbling={true}
+            {...dropzoneOptions}
+          >
+            {({ getRootProps, getInputProps }) => (
+              <div {...getRootProps({ className: 'dashed' })}>
+                <Segment>
+                  <Table basic="very">
+                    <Table.Body>
+                      <Table.Row>
+                        <Table.Cell>
+                          <FormattedMessage
+                            id="Drag and drop files from your computer onto this area or click the “Browse” button."
+                            defaultMessage="Drag and drop files from your computer onto this area or click the “Browse” button."
+                          />
+                        </Table.Cell>
+                        <Table.Cell>
+                          <Button className="ui button primary">
                             <FormattedMessage
-                              id="Drag and drop files from your computer onto this area or click the “Browse” button."
-                              defaultMessage="Drag and drop files from your computer onto this area or click the “Browse” button."
+                              id="Browse"
+                              defaultMessage="Browse"
                             />
-                          </Table.Cell>
-                          <Table.Cell>
-                            <Button className="ui button primary">
-                              <FormattedMessage
-                                id="Browse"
-                                defaultMessage="Browse"
-                              />
-                            </Button>
-                            <input
-                              {...getInputProps({
-                                type: 'file',
-                                style: { display: 'none' },
-                              })}
-                            />
-                          </Table.Cell>
-                        </Table.Row>
-                      </Table.Body>
-                    </Table>
-                  </Segment>
-                </div>
-              )}
-            </Dropzone>
-            {this.state.files.length > 0 && (
-              <Table compact singleLine>
-                <Table.Header>
-                  <Table.Row>
-                    <Table.HeaderCell width={8}>
-                      <FormattedMessage
-                        id="Filename"
-                        defaultMessage="Filename"
+                          </Button>
+                          <input
+                            {...getInputProps({
+                              type: 'file',
+                              style: { display: 'none' },
+                            })}
+                          />
+                        </Table.Cell>
+                      </Table.Row>
+                    </Table.Body>
+                  </Table>
+                </Segment>
+              </div>
+            )}
+          </Dropzone>
+          {files.length > 0 && (
+            <Table compact singleLine>
+              <Table.Header>
+                <Table.Row>
+                  <Table.HeaderCell width={8}>
+                    <FormattedMessage id="Filename" defaultMessage="Filename" />
+                  </Table.HeaderCell>
+                  <Table.HeaderCell width={4}>
+                    <FormattedMessage
+                      id="Last modified"
+                      defaultMessage="Last modified"
+                    />
+                  </Table.HeaderCell>
+                  <Table.HeaderCell width={4}>
+                    <FormattedMessage
+                      id="File size"
+                      defaultMessage="File size"
+                    />
+                  </Table.HeaderCell>
+                  <Table.HeaderCell width={4}>
+                    <FormattedMessage id="Preview" defaultMessage="Preview" />
+                  </Table.HeaderCell>
+                  <Table.HeaderCell />
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
+                {map(files, (file, index) => (
+                  <Table.Row className="upload-row" key={index}>
+                    <Table.Cell>
+                      <Input
+                        className="file-name"
+                        value={file.name}
+                        onChange={(e) => onChangeFileName(e, index)}
                       />
-                    </Table.HeaderCell>
-                    <Table.HeaderCell width={4}>
-                      <FormattedMessage
-                        id="Last modified"
-                        defaultMessage="Last modified"
-                      />
-                    </Table.HeaderCell>
-                    <Table.HeaderCell width={4}>
-                      <FormattedMessage
-                        id="File size"
-                        defaultMessage="File size"
-                      />
-                    </Table.HeaderCell>
-                    <Table.HeaderCell width={4}>
-                      <FormattedMessage id="Preview" defaultMessage="Preview" />
-                    </Table.HeaderCell>
-                    <Table.HeaderCell />
-                  </Table.Row>
-                </Table.Header>
-                <Table.Body>
-                  {map(this.state.files, (file, index) => (
-                    <Table.Row className="upload-row" key={file.name}>
-                      <Table.Cell>{file.name}</Table.Cell>
-                      <Table.Cell>
-                        {file.lastModifiedDate && (
-                          <FormattedRelativeDate date={file.lastModifiedDate} />
-                        )}
-                      </Table.Cell>
-                      <Table.Cell>
-                        {filesize(file.size, { round: 0 })}
-                      </Table.Cell>
-                      <Table.Cell>
-                        {file.type.split('/')[0] === 'image' && (
-                          <Image src={file.preview} height={60} />
-                        )}
-                      </Table.Cell>
-                      <Table.Cell>
-                        <Icon
-                          name="close"
-                          value={index}
-                          link
-                          onClick={this.onRemoveFile}
+                    </Table.Cell>
+                    <Table.Cell>
+                      {file.lastModifiedDate && (
+                        <FormattedRelativeDate date={file.lastModifiedDate} />
+                      )}
+                    </Table.Cell>
+                    <Table.Cell>{filesize(file.size, { round: 0 })}</Table.Cell>
+                    <Table.Cell>
+                      {file.type.split('/')[0] === 'image' && (
+                        <Image
+                          src={file.preview}
+                          height={60}
+                          className="ui image"
                         />
-                      </Table.Cell>
-                    </Table.Row>
-                  ))}
-                </Table.Body>
-              </Table>
-            )}
-          </Modal.Content>
-          <Modal.Actions>
-            {this.state.files.length > 0 && (
-              <Button
-                basic
-                circular
-                primary
-                floated="right"
-                icon="arrow right"
-                aria-label={this.props.intl.formatMessage(messages.upload, {
-                  count: this.state.files.length,
-                })}
-                onClick={this.onSubmit}
-                title={this.props.intl.formatMessage(messages.upload, {
-                  count: this.state.files.length,
-                })}
-                size="big"
-              />
-            )}
-            {this.state.uploading && (
-              <Dimmer active>
-                <Loader indeterminate>
-                  {this.props.intl.formatMessage(messages.uploadingImage)}
-                </Loader>
-              </Dimmer>
-            )}
+                      )}
+                    </Table.Cell>
+                    <Table.Cell>
+                      <Icon
+                        name="close"
+                        value={index}
+                        link
+                        onClick={onRemoveFile}
+                      />
+                    </Table.Cell>
+                  </Table.Row>
+                ))}
+              </Table.Body>
+            </Table>
+          )}
+        </Modal.Content>
+        <Modal.Actions>
+          {files.length > 0 && (
             <Button
               basic
               circular
-              secondary
-              icon="remove"
-              aria-label={this.props.intl.formatMessage(messages.cancel)}
-              title={this.props.intl.formatMessage(messages.cancel)}
+              primary
               floated="right"
+              icon="arrow right"
+              disabled={uploading}
+              aria-label={intl.formatMessage(messages.upload, {
+                count: files.length,
+              })}
+              onClick={onSubmit}
+              title={intl.formatMessage(messages.upload, {
+                count: files.length,
+              })}
               size="big"
-              onClick={this.onCancel}
             />
-          </Modal.Actions>
-        </Modal>
-      )
-    );
-  }
-}
+          )}
+          <Button
+            basic
+            circular
+            secondary
+            icon="remove"
+            aria-label={intl.formatMessage(messages.cancel)}
+            title={intl.formatMessage(messages.cancel)}
+            floated="right"
+            size="big"
+            onClick={onCancel}
+          />
+        </Modal.Actions>
+      </Modal>
+    )
+  );
+};
 
-export default compose(
-  injectIntl,
-  connect(
-    (state) => ({
-      request: state.content.subrequests?.[SUBREQUEST] || {},
-      rootTitle: state.navroot?.data?.navroot?.title,
-    }),
-    { createContent },
-  ),
-)(ContentsUploadModal);
+ContentsUploadModal.propTypes = {
+  pathname: PropTypes.string.isRequired,
+  open: PropTypes.bool.isRequired,
+  onOk: PropTypes.func.isRequired,
+  onCancel: PropTypes.func.isRequired,
+  multiple: PropTypes.bool,
+  minSize: PropTypes.number,
+  maxSize: PropTypes.number,
+  accept: PropTypes.oneOfType([
+    PropTypes.string,
+    PropTypes.arrayOf(PropTypes.string),
+  ]),
+};
+
+export default ContentsUploadModal;
