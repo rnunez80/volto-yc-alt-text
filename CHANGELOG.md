@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.3.1 (2026-12-16)
+
+- Refactored `ContentsUploadModal.jsx` to a functional component with editable filenames, upload progress tracking, dropzone option props, error handling for AI description generation, and direct Volto/lodash imports.
+
 ## 0.3.0
 
 - Added live caption preview in Image block Edit mode (`<figcaption className="image-caption">`) when the "Display alt text as caption" toggle is enabled.
